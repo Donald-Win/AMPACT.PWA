@@ -236,7 +236,6 @@ window.showChangelog = () => displayChangelog(APP_VERSION);
 
 let currentMode = 'find';
 
-
 // ============================================
 // PWA INSTALL
 // ============================================
@@ -252,7 +251,6 @@ window.addEventListener('appinstalled', () => {
     const installBtn = document.getElementById('install-btn');
     if (installBtn) installBtn.classList.add('hidden');
 });
-
 
 // ============================================
 // SERVICE WORKER UPDATE DETECTION
@@ -364,18 +362,18 @@ let _pollTimer = null;
 
 // Picks the denied-screen wording from the Worker's reason code.
 function accessDeniedConfig(result) {
-    const common = { showAccessId: true, contactEmail: 'donald.c.win@gmail.com' };
+    const common = { showAccessId: true, requestAccess: true };
     const reason = result && result.reason;
     if (reason === 'revoked') {
         return { ...common, title: 'Access Revoked',
-            body: 'Your access to AMPACT Selector has been revoked. Contact Donald Win if you believe this is an error.' };
+            body: 'Your access to AMPACT Selector has been revoked. Request access below if you believe this is an error.' };
     }
     if (reason === 'invalid_id') {
         return { ...common, title: 'Access ID Problem',
-            body: 'This device has an invalid Access ID. Close the app, reopen it and try again. If it still fails, contact Donald Win.' };
+            body: 'This device has an invalid Access ID. Close the app, reopen it and try again. If it still fails, use the access request form below.' };
     }
-    return { ...common, requestAccess: true, title: 'Access Required',
-        body: 'This device does not have access to AMPACT Selector yet. Request access below, or send your Access ID to Donald Win.' };
+    return { ...common, title: 'Access Required',
+        body: 'This device does not have access to AMPACT Selector yet. Request access below.' };
 }
 
 function startPolling() {
@@ -519,7 +517,7 @@ async function checkKillSwitch() {
                     title: 'Verification Required',
                     body: 'This app needs to go online briefly to re-verify your access. Connect to mobile data or Wi-Fi, then tap Check Access Again.',
                     showAccessId: true,
-                    contactEmail: 'donald.c.win@gmail.com',
+                    requestAccess: true,
                     keepCache: true
                 });
                 return false;
@@ -531,7 +529,7 @@ async function checkKillSwitch() {
                     title: 'Access Restricted',
                     body: 'This application requires authorization. You appear to be offline or your access has been revoked.',
                     showAccessId: true,
-                    contactEmail: 'donald.c.win@gmail.com'
+                    requestAccess: true
                 });
                 return false;
             }
@@ -1550,3 +1548,4 @@ function setupPWA() {
         });
     }
 }
+

@@ -102,7 +102,7 @@ This downloads the CLI and the Inter font on first run, then writes `styles.css`
 
 ## Access
 
-Access to this application is granted at the sole discretion of Donald Win and may be revoked at any time. If you have trouble accessing the app, contact Donald Win with your Access ID (shown on the access request screen).
+Access to this application is granted at the sole discretion of Donald Win and may be revoked at any time. To request access, use the **Request access** form on the access screen in the app. It sends your Access ID with your company, name and location, so no email is needed.
 
 ---
 
@@ -115,3 +115,4 @@ No part of this software or its database may be reproduced, distributed, or tran
 ---
 
 *Not to be used as a hammer*
+
