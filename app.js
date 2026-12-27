@@ -1,5 +1,5 @@
 /**
- * AMPACT Selector - v13.6.4
+ * AMPACT Selector - v13.7.0
  * Airtable kill-switch with master toggle - SYSTEM-CONTROL record for open/whitelist mode
  */
 let dbData = []; 
@@ -7,7 +7,7 @@ let conductorOptions = [];
 let selection1 = '';
 let selection2 = '';
 let deferredPrompt = null;
-const APP_VERSION = "v13.6.4";
+const APP_VERSION = "v13.7.0";
 
 // Map of conductorName -> material, built once when data loads (see loadData).
 // Avoids doing an O(n) dbData.find() scan inside sort comparators.
@@ -130,6 +130,14 @@ const CHANGELOG = {
             "Better screen reader support for the conductor lists",
             "Less background network use while the app is minimised",
             "Removed the swap button \u2014 conductor order never changes the result"
+        ]
+    },
+    "v13.7.0": {
+        title: "Feedback & Clearer Access 💬",
+        date: "December 2026",
+        features: [
+            "Send bug reports and feature ideas from Settings, with app details attached",
+            "Access messages now explain why access is blocked (revoked or not yet granted)"
         ]
     }
 };
@@ -346,6 +354,22 @@ const OFFLINE_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
 
 let _pollTimer = null;
 
+// Picks the denied-screen wording from the Worker's reason code.
+function accessDeniedConfig(result) {
+    const common = { showAccessId: true, contactEmail: 'donald.c.win@gmail.com' };
+    const reason = result && result.reason;
+    if (reason === 'revoked') {
+        return { ...common, title: 'Access Revoked',
+            body: 'Your access to AMPACT Selector has been revoked. Contact Donald Win if you believe this is an error.' };
+    }
+    if (reason === 'invalid_id') {
+        return { ...common, title: 'Access ID Problem',
+            body: 'This device has an invalid Access ID. Close the app, reopen it and try again. If it still fails, contact Donald Win.' };
+    }
+    return { ...common, title: 'Access Required',
+        body: 'This device does not have access to AMPACT Selector yet. If you need access, send your Access ID below to Donald Win.' };
+}
+
 function startPolling() {
     if (_pollTimer) clearInterval(_pollTimer);
     _pollTimer = setInterval(async () => {
@@ -354,12 +378,7 @@ function startPolling() {
             const result = await checkWorker();
             if (!result.allowed) {
                 clearInterval(_pollTimer);
-                await showAccessDeniedScreen(getDeviceId(), {
-                    title: 'Access Revoked',
-                    body: 'Your access to AMPACT Selector has been revoked. Contact Donald Win if you believe this is an error.',
-                    showAccessId: true,
-                    contactEmail: 'donald.c.win@gmail.com'
-                });
+                await showAccessDeniedScreen(getDeviceId(), accessDeniedConfig(result));
             }
         } catch (e) { /* network hiccup */ }
     }, POLL_MS);
@@ -371,12 +390,7 @@ document.addEventListener('visibilitychange', async () => {
         const result = await checkWorker();
         if (!result.allowed) {
             if (_pollTimer) clearInterval(_pollTimer);
-            await showAccessDeniedScreen(getDeviceId(), {
-                title: 'Access Revoked',
-                body: 'Your access to AMPACT Selector has been revoked. Contact Donald Win if you believe this is an error.',
-                showAccessId: true,
-                contactEmail: 'donald.c.win@gmail.com'
-            });
+            await showAccessDeniedScreen(getDeviceId(), accessDeniedConfig(result));
         }
     } catch (e) { /* ignore */ }
 });
@@ -388,12 +402,7 @@ window.addEventListener('online', async () => {
             startPolling();
         } else {
             if (_pollTimer) clearInterval(_pollTimer);
-            await showAccessDeniedScreen(getDeviceId(), {
-                title: 'Access Revoked',
-                body: 'Your access to AMPACT Selector has been revoked. Contact Donald Win if you believe this is an error.',
-                showAccessId: true,
-                contactEmail: 'donald.c.win@gmail.com'
-            });
+            await showAccessDeniedScreen(getDeviceId(), accessDeniedConfig(result));
         }
     } catch (e) { /* ignore */ }
 });
@@ -482,12 +491,7 @@ async function checkKillSwitch() {
                 startPolling();
                 return true;
             } else {
-                await showAccessDeniedScreen(deviceId, {
-                    title: 'Access Change Required',
-                    body: 'Due to recent changes, this app now requires explicit authorization. If you need continued access, please send your Access ID below to Donald Win.',
-                    showAccessId: true,
-                    contactEmail: 'donald.c.win@gmail.com'
-                });
+                await showAccessDeniedScreen(deviceId, accessDeniedConfig(result));
                 return false;
             }
         } catch (err) {
@@ -791,6 +795,13 @@ function setupSettingsPanel() {
 
     const versionEl = document.getElementById('app-version');
     if (versionEl) versionEl.textContent = APP_VERSION;
+    const feedbackBtn = document.getElementById('feedback-btn');
+    if (feedbackBtn) {
+        feedbackBtn.addEventListener('click', () => {
+            closeSettings();
+            openFeedbackForm();
+        });
+    }
     const whatsNewBtn = document.getElementById('show-changelog-btn');
     if (whatsNewBtn) {
         whatsNewBtn.addEventListener('click', () => {
@@ -1281,6 +1292,134 @@ function setupEventListeners() {
 // ============================================
 // PWA SETUP
 // ============================================
+
+// ============================================
+// FEEDBACK (sent privately via the access Worker)
+// ============================================
+
+const FEEDBACK_MAX = { title: 120, description: 2000 };
+
+function closeFeedbackForm() {
+    const existing = document.getElementById('feedback-overlay');
+    if (existing) existing.remove();
+}
+
+function buildFeedbackDiagnostics() {
+    const lines = [
+        'App: ' + APP_VERSION,
+        'Time: ' + new Date().toISOString(),
+        'Online: ' + navigator.onLine,
+        'Screen: ' + window.innerWidth + 'x' + window.innerHeight,
+        'Mode: ' + currentMode,
+        'Conductor A: ' + (selection1 || '(none)'),
+        'Conductor B: ' + (selection2 || '(none)'),
+        'Hidden conductors: ' + settings.hiddenConductors.length,
+        'Browser: ' + String(navigator.userAgent || '').slice(0, 300),
+    ];
+    return lines.join('\n').slice(0, 1200);
+}
+
+function openFeedbackForm() {
+    closeFeedbackForm();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'feedback-overlay';
+    overlay.style.cssText = POPUP_OVERLAY_CSS;
+
+    const modal = document.createElement('div');
+    modal.style.cssText = POPUP_MODAL_CSS + 'max-width:28rem;';
+    modal.innerHTML = `
+        <div class="text-center mb-4">
+            <div class="text-4xl mb-2">💬</div>
+            <h2 class="text-xl font-black text-gray-900">Send Feedback</h2>
+            <p class="text-xs text-gray-500 mt-2">Sent privately to Donald Win. App details are attached automatically.</p>
+        </div>
+        <div class="flex gap-2 mb-3">
+            <button type="button" id="fb-type-bug" class="flex-1 py-3 rounded-xl font-black uppercase text-xs tracking-wider bg-blue-600 text-white">Bug</button>
+            <button type="button" id="fb-type-feature" class="flex-1 py-3 rounded-xl font-black uppercase text-xs tracking-wider bg-gray-200 text-gray-600">Feature</button>
+        </div>
+        <input id="fb-title" type="text" maxlength="${FEEDBACK_MAX.title}" placeholder="Short summary" autocomplete="off" class="w-full bg-gray-100 border-none rounded-2xl py-3 px-4 font-bold text-gray-800 mb-3">
+        <textarea id="fb-description" maxlength="${FEEDBACK_MAX.description}" rows="5" placeholder="What happened, or what would help?" class="w-full bg-gray-100 border-none rounded-2xl py-3 px-4 text-gray-800"></textarea>
+        <div id="fb-count" class="text-xs text-gray-400 mt-2 mb-3" style="text-align:right;"></div>
+        <div id="fb-msg" class="text-sm mb-3" style="min-height:1.25rem;"></div>
+        <div class="space-y-2">
+            <button type="button" id="fb-send" class="w-full bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest text-sm shadow-lg active:scale-95 transition-all hover:bg-blue-700">Send</button>
+            <button type="button" id="fb-cancel" class="w-full bg-gray-200 text-gray-700 py-3 rounded-2xl font-bold uppercase tracking-wider text-xs active:scale-95 transition-all hover:bg-gray-300">Cancel</button>
+        </div>
+    `;
+
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+
+    let type = 'bug';
+    const typeBug = document.getElementById('fb-type-bug');
+    const typeFeature = document.getElementById('fb-type-feature');
+    const titleEl = document.getElementById('fb-title');
+    const descEl = document.getElementById('fb-description');
+    const countEl = document.getElementById('fb-count');
+    const msgEl = document.getElementById('fb-msg');
+    const sendBtn = document.getElementById('fb-send');
+
+    const typeClass = (active) => 'flex-1 py-3 rounded-xl font-black uppercase text-xs tracking-wider ' +
+        (active ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-600');
+    const setType = (t) => {
+        type = t;
+        typeBug.className = typeClass(t === 'bug');
+        typeFeature.className = typeClass(t === 'feature');
+    };
+    typeBug.addEventListener('click', () => setType('bug'));
+    typeFeature.addEventListener('click', () => setType('feature'));
+
+    const updateCount = () => { countEl.textContent = descEl.value.length + ' / ' + FEEDBACK_MAX.description; };
+    descEl.addEventListener('input', updateCount);
+    updateCount();
+
+    const showMsg = (text, ok) => {
+        msgEl.textContent = text;
+        msgEl.style.color = ok ? '#16a34a' : '#dc2626';
+    };
+
+    document.getElementById('fb-cancel').addEventListener('click', closeFeedbackForm);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeFeedbackForm(); });
+
+    sendBtn.addEventListener('click', async () => {
+        const title = titleEl.value.trim();
+        const description = descEl.value.trim();
+        if (!title) { showMsg('Please add a short summary.', false); titleEl.focus(); return; }
+        if (!navigator.onLine) { showMsg('You appear to be offline. Try again when you have signal.', false); return; }
+
+        sendBtn.disabled = true;
+        msgEl.style.color = '#6b7280';
+        msgEl.textContent = 'Sending…';
+        try {
+            const res = await fetch(WORKER_URL + '/feedback', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    deviceId: getDeviceId(),
+                    app: WORKER_APP_ID,
+                    type: type,
+                    title: title.slice(0, FEEDBACK_MAX.title),
+                    description: description.slice(0, FEEDBACK_MAX.description),
+                    diagnostics: buildFeedbackDiagnostics(),
+                }),
+                cache: 'no-store',
+            });
+            if (res.ok) {
+                showMsg('Thanks, your feedback has been sent.', true);
+                setTimeout(closeFeedbackForm, 1500);
+                return;
+            }
+            if (res.status === 403) showMsg('This device is not authorised to send feedback.', false);
+            else showMsg('Could not send right now. Please try again later.', false);
+        } catch (e) {
+            showMsg('Could not reach the server. Check your connection and try again.', false);
+        }
+        sendBtn.disabled = false;
+    });
+
+    setTimeout(() => titleEl.focus(), 50);
+}
 
 function setupPWA() {
     if ('serviceWorker' in navigator) {
