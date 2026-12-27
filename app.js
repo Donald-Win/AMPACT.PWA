@@ -1,5 +1,5 @@
 /**
- * AMPACT Selector - v13.7.0
+ * AMPACT Selector - v13.8.0
  * Airtable kill-switch with master toggle - SYSTEM-CONTROL record for open/whitelist mode
  */
 let dbData = []; 
@@ -7,7 +7,7 @@ let conductorOptions = [];
 let selection1 = '';
 let selection2 = '';
 let deferredPrompt = null;
-const APP_VERSION = "v13.7.0";
+const APP_VERSION = "v13.8.0";
 
 // Map of conductorName -> material, built once when data loads (see loadData).
 // Avoids doing an O(n) dbData.find() scan inside sort comparators.
@@ -138,6 +138,14 @@ const CHANGELOG = {
         features: [
             "Send bug reports and feature ideas from Settings, with app details attached",
             "Access messages now explain why access is blocked (revoked or not yet granted)"
+        ]
+    },
+    "v13.8.0": {
+        title: "Access Requests & Notices 📢",
+        date: "December 2026",
+        features: [
+            "Not granted yet? Request access from inside the app, no email needed",
+            "Notices from Donald now appear at the top of the app when published"
         ]
     }
 };
@@ -366,8 +374,8 @@ function accessDeniedConfig(result) {
         return { ...common, title: 'Access ID Problem',
             body: 'This device has an invalid Access ID. Close the app, reopen it and try again. If it still fails, contact Donald Win.' };
     }
-    return { ...common, title: 'Access Required',
-        body: 'This device does not have access to AMPACT Selector yet. If you need access, send your Access ID below to Donald Win.' };
+    return { ...common, requestAccess: true, title: 'Access Required',
+        body: 'This device does not have access to AMPACT Selector yet. Request access below, or send your Access ID to Donald Win.' };
 }
 
 function startPolling() {
@@ -586,6 +594,7 @@ async function showAccessDeniedScreen(deviceId, messageConfig = {}) {
                         <a href="mailto:${encodeURIComponent(contactEmail)}?subject=AMPACT Selector Access Request&body=Hello, I would like to request access to the AMPACT Selector app.%0D%0A%0D%0AMy Access ID is: ${encodeURIComponent(deviceId)}%0D%0A%0D%0AThank you." class="contact-email">${escapeHtml(contactEmail)}</a>
                     </div>
                 ` : ''}
+                ${messageConfig.requestAccess ? accessRequestFormHtml() : ''}
                 <button class="retry-button" onclick="location.reload()">Check Access Again</button>
             </div>
         </div>
@@ -633,6 +642,7 @@ window.onload = async () => {
     setupUpdateDetection();
     
     checkAndShowChangelog();
+    loadAnnouncementBanner();
 };
 
 // ============================================
@@ -1419,6 +1429,106 @@ function openFeedbackForm() {
     });
 
     setTimeout(() => titleEl.focus(), 50);
+}
+
+// ============================================
+// ACCESS REQUEST (from the denied screen)
+// ============================================
+
+function accessRequestFormHtml() {
+    const field = 'width:100%;padding:12px;font-size:16px;border:2px solid #e5e7eb;border-radius:12px;margin-bottom:8px;box-sizing:border-box;';
+    return `
+        <div style="background:#f9fafb;border-radius:16px;padding:1.25rem;margin-bottom:1.5rem;">
+            <div style="font-weight:800;color:#1f2937;margin-bottom:0.75rem;">Request access</div>
+            <input id="ar-company" type="text" maxlength="100" placeholder="Company" autocomplete="organization" style="${field}">
+            <input id="ar-name" type="text" maxlength="60" placeholder="Your name" autocomplete="name" style="${field}">
+            <input id="ar-location" type="text" maxlength="100" placeholder="Location / depot" style="${field}">
+            <button id="ar-send" type="button" onclick="sendAccessRequest()" style="width:100%;padding:0.9rem;background:#667eea;color:#fff;border:none;border-radius:12px;font-weight:700;cursor:pointer;">Send request</button>
+            <div id="ar-msg" style="font-size:0.9rem;margin-top:0.75rem;min-height:1.2rem;color:#4b5563;"></div>
+        </div>`;
+}
+
+async function sendAccessRequest() {
+    const btn = document.getElementById('ar-send');
+    const msg = document.getElementById('ar-msg');
+    const show = (text, ok) => { msg.textContent = text; msg.style.color = ok ? '#16a34a' : '#dc2626'; };
+
+    const company = document.getElementById('ar-company').value.trim();
+    const name = document.getElementById('ar-name').value.trim();
+    const location = document.getElementById('ar-location').value.trim();
+    if (!company || !name || !location) { show('Please fill in company, name and location.', false); return; }
+    if (!navigator.onLine) { show('You appear to be offline. Connect and try again.', false); return; }
+
+    btn.disabled = true;
+    msg.style.color = '#4b5563';
+    msg.textContent = 'Sending…';
+    try {
+        const res = await fetch(WORKER_URL + '/access-request', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deviceId: getDeviceId(), app: WORKER_APP_ID, company, name, location }),
+            cache: 'no-store',
+        });
+        if (res.ok) { show('Request sent. You will be contacted once it is reviewed.', true); return; }
+        if (res.status === 429) show('Too many requests. Please wait a minute and try again.', false);
+        else show('Could not send the request. Please try again later.', false);
+    } catch (e) {
+        show('Could not reach the server. Check your connection and try again.', false);
+    }
+    btn.disabled = false;
+}
+
+// ============================================
+// ANNOUNCEMENT BANNER (notices published from the access app)
+// ============================================
+
+async function loadAnnouncementBanner() {
+    if (!navigator.onLine) return;
+    try {
+        const res = await fetch(WORKER_URL + '/announcement?app=' + WORKER_APP_ID, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const a = data && data.announcement;
+        if (!a || !a.id) return;
+        if (localStorage.getItem('ampact_dismissed_ann') === a.id) return;
+        showAnnouncementBanner(a);
+    } catch (e) { /* notices are optional */ }
+}
+
+function showAnnouncementBanner(a) {
+    const warning = a.severity === 'warning';
+    const banner = document.createElement('div');
+    banner.id = 'announcement-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = 'display:flex;gap:0.75rem;align-items:flex-start;padding:0.75rem 1rem;margin:0;border-radius:1rem;font-size:0.9rem;line-height:1.4;color:#1f2937;background:' +
+        (warning ? '#fef3c7' : '#dbeafe') + ';border:2px solid ' + (warning ? '#f59e0b' : '#3b82f6') + ';';
+
+    const text = document.createElement('div');
+    text.style.flex = '1';
+    if (a.title) {
+        const t = document.createElement('div');
+        t.style.fontWeight = '800';
+        t.textContent = a.title;
+        text.appendChild(t);
+    }
+    const body = document.createElement('div');
+    body.textContent = a.body;
+    text.appendChild(body);
+
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Dismiss notice');
+    close.textContent = '×';
+    close.style.cssText = 'background:none;border:none;font-size:1.4rem;line-height:1;cursor:pointer;color:#374151;padding:0 0.25rem;';
+    close.addEventListener('click', () => {
+        localStorage.setItem('ampact_dismissed_ann', a.id);
+        banner.remove();
+    });
+
+    banner.appendChild(text);
+    banner.appendChild(close);
+    const container = document.querySelector('body > div') || document.body;
+    container.insertBefore(banner, container.firstChild);
 }
 
 function setupPWA() {
