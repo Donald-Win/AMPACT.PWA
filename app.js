@@ -363,6 +363,9 @@ const WORKER_APP_ID = 'ampact';
 const CACHE_KEY = 'ampact_cached_access';
 const CACHE_CHECK_KEY = 'ampact_last_check';
 const POLL_MS = 45000;
+const CHECK_TIMEOUT_MS = 8000;
+const ACCESS_REQUEST_AT_KEY = 'ampact_access_request_at';
+const ACCESS_REQUEST_COOLDOWN_MS = 60000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Fallback offline window, used only when the cached result has no valid
 // offlineGraceDays from the Worker. The Worker's value takes priority.
@@ -490,26 +493,34 @@ function getDeviceId() {
 
 async function checkWorker() {
     const deviceId = getDeviceId();
-    const res = await fetch(WORKER_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceId: deviceId, app: WORKER_APP_ID }),
-        cache: 'no-store'
-    });
-    if (!res.ok) throw new Error('Worker responded ' + res.status);
-    const result = await res.json();
-    // Only a real boolean answer counts. Anything else is "could not check", not a denial.
-    if (!result || typeof result.allowed !== 'boolean') throw new Error('Malformed access reply');
+    // Abandon the check after CHECK_TIMEOUT_MS. An abort is an error, so it counts as "could not check".
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
     try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify(
-            Object.assign({}, result, {
-                offlineGraceDays: validOfflineGraceDays(result.offlineGraceDays),
-                cachedAt: Date.now()
-            })
-        ));
-        localStorage.setItem(CACHE_CHECK_KEY, new Date().toISOString());
-    } catch (e) { /* storage full */ }
-    return result;
+        const res = await fetch(WORKER_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deviceId: deviceId, app: WORKER_APP_ID }),
+            cache: 'no-store',
+            signal: controller.signal
+        });
+        if (!res.ok) throw new Error('Worker responded ' + res.status);
+        const result = await res.json();
+        // Only a real boolean answer counts. Anything else is "could not check", not a denial.
+        if (!result || typeof result.allowed !== 'boolean') throw new Error('Malformed access reply');
+        try {
+            localStorage.setItem(CACHE_KEY, JSON.stringify(
+                Object.assign({}, result, {
+                    offlineGraceDays: validOfflineGraceDays(result.offlineGraceDays),
+                    cachedAt: Date.now()
+                })
+            ));
+            localStorage.setItem(CACHE_CHECK_KEY, new Date().toISOString());
+        } catch (e) { /* storage full */ }
+        return result;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 async function checkKillSwitch() {
@@ -1548,6 +1559,9 @@ async function sendAccessRequest() {
     const location = document.getElementById('ar-location').value.trim();
     if (!company || !name || !location) { show('Please enter your company, name and location.', false); return; }
     if (!navigator.onLine) { show('You appear to be offline. Connect and try again.', false); return; }
+    const lastRequest = Number(localStorage.getItem(ACCESS_REQUEST_AT_KEY) || 0);
+    const cooldownLeft = ACCESS_REQUEST_COOLDOWN_MS - (Date.now() - lastRequest);
+    if (lastRequest && cooldownLeft > 0) { show(`A request was just sent. You can send another in ${Math.ceil(cooldownLeft / 1000)} seconds.`, false); return; }
 
     btn.disabled = true;
     msg.style.color = '#4b5563';
@@ -1559,7 +1573,11 @@ async function sendAccessRequest() {
             body: JSON.stringify({ deviceId: getDeviceId(), app: WORKER_APP_ID, company, name, location }),
             cache: 'no-store',
         });
-        if (res.ok) { show('Request sent. You will be contacted once it is reviewed.', true); return; }
+        if (res.ok) {
+            localStorage.setItem(ACCESS_REQUEST_AT_KEY, String(Date.now()));
+            show('Request Sent - If approved, access will be granted automatically.', true);
+            return;
+        }
         if (res.status === 400) show('Please enter your company, name and location.', false);
         else if (res.status === 429) show('Too many requests. Please wait a minute and try again.', false);
         else show('Could not send the request. Please try again later.', false);
@@ -1642,4 +1660,5 @@ function setupPWA() {
         });
     }
 }
+
 
