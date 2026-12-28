@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ampact-cache-v13.8.0';
+const CACHE_NAME = 'ampact-cache-v13.8.1';
 
 // Must all exist, or install fails and the old service worker keeps running.
 const CORE_ASSETS = [
@@ -85,3 +85,4 @@ self.addEventListener('message', (event) => {
     self.skipWaiting();
   }
 });
+

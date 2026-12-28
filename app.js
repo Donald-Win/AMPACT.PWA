@@ -1,5 +1,5 @@
 /**
- * AMPACT Selector - v13.8.0
+ * AMPACT Selector - v13.8.1
  * Airtable kill-switch with master toggle - SYSTEM-CONTROL record for open/whitelist mode
  */
 let dbData = []; 
@@ -7,7 +7,7 @@ let conductorOptions = [];
 let selection1 = '';
 let selection2 = '';
 let deferredPrompt = null;
-const APP_VERSION = "v13.8.0";
+const APP_VERSION = "v13.8.1";
 
 // Map of conductorName -> material, built once when data loads (see loadData).
 // Avoids doing an O(n) dbData.find() scan inside sort comparators.
@@ -138,6 +138,15 @@ const CHANGELOG = {
         features: [
             "Send bug reports and feature ideas from Settings, with app details attached",
             "Access messages now explain why access is blocked (revoked or not yet granted)"
+        ]
+    },
+    "v13.8.1": {
+        title: "Feedback & Notice Fixes 🔧",
+        date: "December 2026",
+        features: [
+            "Feedback that can't be sent right away is saved and sent automatically later",
+            "Clearer messages when feedback can't be sent",
+            "Notices now keep their line breaks"
         ]
     },
     "v13.8.0": {
@@ -354,11 +363,21 @@ const WORKER_APP_ID = 'ampact';
 const CACHE_KEY = 'ampact_cached_access';
 const CACHE_CHECK_KEY = 'ampact_last_check';
 const POLL_MS = 45000;
-// How long a cached "allowed" result is trusted while offline before the
-// device must reconnect and re-verify with the Worker.
-const OFFLINE_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Fallback offline window, used only when the cached result has no valid
+// offlineGraceDays from the Worker. The Worker's value takes priority.
+const OFFLINE_GRACE_MS = 10 * DAY_MS;
+const DEFAULT_OFFLINE_GRACE_DAYS = 10;
+const DIAGNOSTICS_MAX = 1200;
+const TRUNCATED_SUFFIX = ' [truncated]';
 
 let _pollTimer = null;
+
+// Returns the Worker's offlineGraceDays when it is a whole number from 1 to 60,
+// otherwise the default of 10 days.
+function validOfflineGraceDays(value) {
+    return (Number.isInteger(value) && value >= 1 && value <= 60) ? value : DEFAULT_OFFLINE_GRACE_DAYS;
+}
 
 // Picks the denied-screen wording from the Worker's reason code.
 function accessDeniedConfig(result) {
@@ -402,6 +421,7 @@ document.addEventListener('visibilitychange', async () => {
 });
 
 window.addEventListener('online', async () => {
+    flushFeedbackQueue();
     try {
         const result = await checkWorker();
         if (result.allowed) {
@@ -478,9 +498,14 @@ async function checkWorker() {
     });
     if (!res.ok) throw new Error('Worker responded ' + res.status);
     const result = await res.json();
+    // Only a real boolean answer counts. Anything else is "could not check", not a denial.
+    if (!result || typeof result.allowed !== 'boolean') throw new Error('Malformed access reply');
     try {
         localStorage.setItem(CACHE_KEY, JSON.stringify(
-            Object.assign({}, result, { cachedAt: Date.now() })
+            Object.assign({}, result, {
+                offlineGraceDays: validOfflineGraceDays(result.offlineGraceDays),
+                cachedAt: Date.now()
+            })
         ));
         localStorage.setItem(CACHE_CHECK_KEY, new Date().toISOString());
     } catch (e) { /* storage full */ }
@@ -512,7 +537,8 @@ async function checkKillSwitch() {
             const lastCheck = localStorage.getItem(CACHE_CHECK_KEY);
             console.warn('Using cached access from:', lastCheck);
             const checkedAt = Number(cached.cachedAt) || Date.parse(lastCheck) || 0;
-            if (cached.allowed && (Date.now() - checkedAt) > OFFLINE_GRACE_MS) {
+            const graceMs = (cached.offlineGraceDays ?? DEFAULT_OFFLINE_GRACE_DAYS) * DAY_MS;
+            if (cached.allowed && (Date.now() - checkedAt) > graceMs) {
                 await showAccessDeniedScreen(deviceId, {
                     title: 'Verification Required',
                     body: 'This app needs to go online briefly to re-verify your access. Connect to mobile data or Wi-Fi, then tap Check Access Again.',
@@ -558,7 +584,6 @@ async function showAccessDeniedScreen(deviceId, messageConfig = {}) {
     const title = messageConfig.title || 'Access Restricted';
     const body = messageConfig.body || 'This application is currently restricted. Please contact the administrator for access.';
     const showAccessId = messageConfig.showAccessId !== false;
-    const contactEmail = messageConfig.contactEmail || '';
     
     document.body.innerHTML = `
         <style>
@@ -570,9 +595,6 @@ async function showAccessDeniedScreen(deviceId, messageConfig = {}) {
             .access-id-section { background: #f3f4f6; border-radius: 16px; padding: 1.5rem; margin-bottom: 1.5rem; }
             .access-id-label { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 0.5rem; }
             .access-id-value { font-size: 1.25rem; font-weight: 900; color: #1f2937; font-family: 'Courier New', monospace; letter-spacing: 0.05em; text-align: center; padding: 0.75rem; background: white; border-radius: 12px; border: 2px solid #e5e7eb; user-select: all; cursor: text; word-break: break-all; }
-            .contact-section { text-align: center; padding-top: 1.5rem; border-top: 1px solid #e5e7eb; }
-            .contact-label { font-size: 0.875rem; color: #6b7280; margin-bottom: 0.5rem; }
-            .contact-email { display: inline-block; color: #667eea; font-weight: 700; text-decoration: none; padding: 0.5rem 1rem; border-radius: 8px; }
             .retry-button { width: 100%; padding: 0.75rem; background: transparent; color: #6b7280; border: 2px solid #e5e7eb; border-radius: 12px; font-weight: 600; font-size: 0.875rem; cursor: pointer; margin-top: 1rem; }
         </style>
         <div class="access-denied-container">
@@ -584,12 +606,6 @@ async function showAccessDeniedScreen(deviceId, messageConfig = {}) {
                     <div class="access-id-section">
                         <div class="access-id-label">Your Access ID</div>
                         <div class="access-id-value">${escapeHtml(deviceId)}</div>
-                    </div>
-                ` : ''}
-                ${contactEmail ? `
-                    <div class="contact-section">
-                        <div class="contact-label">Contact for access:</div>
-                        <a href="mailto:${encodeURIComponent(contactEmail)}?subject=AMPACT Selector Access Request&body=Hello, I would like to request access to the AMPACT Selector app.%0D%0A%0D%0AMy Access ID is: ${encodeURIComponent(deviceId)}%0D%0A%0D%0AThank you." class="contact-email">${escapeHtml(contactEmail)}</a>
                     </div>
                 ` : ''}
                 ${messageConfig.requestAccess ? accessRequestFormHtml() : ''}
@@ -641,6 +657,7 @@ window.onload = async () => {
     
     checkAndShowChangelog();
     loadAnnouncementBanner();
+    flushFeedbackQueue();
 };
 
 // ============================================
@@ -1312,6 +1329,13 @@ function closeFeedbackForm() {
     if (existing) existing.remove();
 }
 
+// Cuts text to max characters. When it has to cut, the result ends with
+// " [truncated]" and the whole string stays within max.
+function capDiagnostics(text, max) {
+    if (text.length <= max) return text;
+    return text.slice(0, max - TRUNCATED_SUFFIX.length) + TRUNCATED_SUFFIX;
+}
+
 function buildFeedbackDiagnostics() {
     const lines = [
         'App: ' + APP_VERSION,
@@ -1324,7 +1348,70 @@ function buildFeedbackDiagnostics() {
         'Hidden conductors: ' + settings.hiddenConductors.length,
         'Browser: ' + String(navigator.userAgent || '').slice(0, 300),
     ];
-    return lines.join('\n').slice(0, 1200);
+    return capDiagnostics(lines.join('\n'), DIAGNOSTICS_MAX);
+}
+
+// ----- Feedback queue -----
+// Reports that cannot be sent now (offline, rate-limited, 5xx, network failure)
+// are kept on the device and retried on startup and when the device reconnects.
+const FEEDBACK_QUEUE_KEY = 'ampact_feedback_queue';
+const FEEDBACK_QUEUE_MAX = 10;
+let _flushingFeedback = false;
+
+function readFeedbackQueue() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(FEEDBACK_QUEUE_KEY) || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+}
+
+function writeFeedbackQueue(items) {
+    try {
+        localStorage.setItem(FEEDBACK_QUEUE_KEY, JSON.stringify(items.slice(-FEEDBACK_QUEUE_MAX)));
+    } catch (e) { /* storage full */ }
+}
+
+function queueFeedback(payload) {
+    const items = readFeedbackQueue();
+    items.push(payload);
+    writeFeedbackQueue(items);
+}
+
+// Sends one report. Returns 'sent', 'forbidden' (403), 'rejected' (400 or 413),
+// or 'retry' (429, 5xx, network failure).
+async function postFeedback(payload) {
+    try {
+        const res = await fetch(WORKER_URL + '/feedback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+        });
+        if (res.ok) return 'sent';
+        if (res.status === 403) return 'forbidden';
+        if (res.status === 400 || res.status === 413) return 'rejected';
+        return 'retry';
+    } catch (e) {
+        return 'retry';
+    }
+}
+
+// Retries queued reports in order. Sent and refused reports are removed;
+// stops at the first retryable failure so it is tried again later.
+async function flushFeedbackQueue() {
+    if (_flushingFeedback || !navigator.onLine) return;
+    _flushingFeedback = true;
+    try {
+        while (readFeedbackQueue().length > 0) {
+            const head = readFeedbackQueue()[0];
+            const outcome = await postFeedback(head);
+            if (outcome === 'retry') break;
+            const current = readFeedbackQueue();
+            writeFeedbackQueue(current.slice(1));
+        }
+    } finally {
+        _flushingFeedback = false;
+    }
 }
 
 function openFeedbackForm() {
@@ -1394,36 +1481,41 @@ function openFeedbackForm() {
         const title = titleEl.value.trim();
         const description = descEl.value.trim();
         if (!title) { showMsg('Please add a short summary.', false); titleEl.focus(); return; }
-        if (!navigator.onLine) { showMsg('You appear to be offline. Try again when you have signal.', false); return; }
+
+        const payload = {
+            deviceId: getDeviceId(),
+            app: WORKER_APP_ID,
+            type: type,
+            title: title.slice(0, FEEDBACK_MAX.title),
+            description: description.slice(0, FEEDBACK_MAX.description),
+            diagnostics: capDiagnostics(buildFeedbackDiagnostics(), DIAGNOSTICS_MAX),
+        };
 
         sendBtn.disabled = true;
         msgEl.style.color = '#6b7280';
         msgEl.textContent = 'Sending…';
-        try {
-            const res = await fetch(WORKER_URL + '/feedback', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    deviceId: getDeviceId(),
-                    app: WORKER_APP_ID,
-                    type: type,
-                    title: title.slice(0, FEEDBACK_MAX.title),
-                    description: description.slice(0, FEEDBACK_MAX.description),
-                    diagnostics: buildFeedbackDiagnostics(),
-                }),
-                cache: 'no-store',
-            });
-            if (res.ok) {
-                showMsg('Thanks, your feedback has been sent.', true);
-                setTimeout(closeFeedbackForm, 1500);
-                return;
-            }
-            if (res.status === 403) showMsg('This device is not authorised to send feedback.', false);
-            else showMsg('Could not send right now. Please try again later.', false);
-        } catch (e) {
-            showMsg('Could not reach the server. Check your connection and try again.', false);
+
+        const outcome = navigator.onLine ? await postFeedback(payload) : 'retry';
+
+        if (outcome === 'sent') {
+            showMsg('Thanks, your feedback has been sent.', true);
+            setTimeout(closeFeedbackForm, 1500);
+            return;
         }
-        sendBtn.disabled = false;
+        if (outcome === 'forbidden') {
+            showMsg('This device is not authorised to send feedback.', false);
+            sendBtn.disabled = false;
+            return;
+        }
+        if (outcome === 'rejected') {
+            showMsg('Could not send that report. Please check it and try again.', false);
+            sendBtn.disabled = false;
+            return;
+        }
+        // Offline, rate-limited, 5xx or network failure: keep the report and send it later.
+        queueFeedback(payload);
+        showMsg('Saved. It will be sent when this device is back online.', true);
+        setTimeout(closeFeedbackForm, 2500);
     });
 
     setTimeout(() => titleEl.focus(), 50);
@@ -1454,7 +1546,7 @@ async function sendAccessRequest() {
     const company = document.getElementById('ar-company').value.trim();
     const name = document.getElementById('ar-name').value.trim();
     const location = document.getElementById('ar-location').value.trim();
-    if (!company || !name || !location) { show('Please fill in company, name and location.', false); return; }
+    if (!company || !name || !location) { show('Please enter your company, name and location.', false); return; }
     if (!navigator.onLine) { show('You appear to be offline. Connect and try again.', false); return; }
 
     btn.disabled = true;
@@ -1468,7 +1560,8 @@ async function sendAccessRequest() {
             cache: 'no-store',
         });
         if (res.ok) { show('Request sent. You will be contacted once it is reviewed.', true); return; }
-        if (res.status === 429) show('Too many requests. Please wait a minute and try again.', false);
+        if (res.status === 400) show('Please enter your company, name and location.', false);
+        else if (res.status === 429) show('Too many requests. Please wait a minute and try again.', false);
         else show('Could not send the request. Please try again later.', false);
     } catch (e) {
         show('Could not reach the server. Check your connection and try again.', false);
@@ -1511,6 +1604,7 @@ function showAnnouncementBanner(a) {
     }
     const body = document.createElement('div');
     body.textContent = a.body;
+    body.style.whiteSpace = 'pre-line';
     text.appendChild(body);
 
     const close = document.createElement('button');
